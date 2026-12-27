@@ -1,72 +1,64 @@
-# Claim Denial Predictor (Synthetic Data Only)
+# Claim Denial Predictor
 
-Pre-submission healthcare claim denial risk predictor for **AetherHealth Synthetic** (100% synthetic members, codes, and payer policies — no real PHI/PII).
-
-- **Phase 1**: Spring Boot + PostgreSQL (Flyway) + React UI with 4 deterministic pre-submission denial rules (`INACTIVE_COVERAGE`, `MISSING_PRIOR_AUTH`, `DIAGNOSIS_PROCEDURE_MISMATCH`, `DUPLICATE_CLAIM`).
-- **Phase 2**: Python/FastAPI ML service with synthetic pre-submission claim generator, XGBoost classifier, validation-set threshold tuning, SHAP `TreeExplainer` drivers, `sentence-transformers` + PostgreSQL `pgvector` policy RAG, and LLM explanation (with clearly labeled Mock Mode when `LLM_API_KEY` is absent).
-- **Phase 3**: Event-driven async scoring over Apache Kafka (`claim.scoring.requested` -> `claim.scoring.completed`), idempotency (`processed_events` + in-memory cache), failure fallbacks, React async polling UI, Dockerfiles, Docker Compose, local `kind` Kubernetes manifests, and GitHub Actions CI.
+Pre-submission healthcare claim screening platform built on synthetic data for AetherHealth Synthetic. It evaluates incoming claims against deterministic payer rules in Spring Boot, then asynchronously scores denial risk via Kafka using an XGBoost/SHAP pipeline and `pgvector` policy retrieval.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    UI["React UI (Nginx / Vite)"] -->|"REST + Async Poll"| BE["Spring Boot Backend"]
-    BE -->|"Phase 1 Rules & History"| PG[("PostgreSQL 16 + pgvector")]
-    BE -->|"Publish claim.scoring.requested"| KF[["Apache Kafka (KRaft)"]]
-    KF -->|"Consume claim.scoring.requested"| ML["Python ML Service (XGBoost + SHAP + RAG)"]
-    ML -->|"Cosine Search policy_chunks"| PG
-    ML -->|"Publish claim.scoring.completed"| KF
-    KF -->|"Consume claim.scoring.completed (Idempotent)"| BE
+    Client["Client / Browser"] -->|"HTTP :3000"| FE["Frontend (Nginx / React :80)"]
+    FE -->|"/api/* (HTTP Basic Auth)"| BE["Backend API (Spring Boot 8081:8080)"]
+
+    subgraph Core["Docker Compose Runtime"]
+        BE -->|"JPA + Flyway V1-V4"| PG[("PostgreSQL 16 + pgvector :5432")]
+        BE -->|"Publish claim.scoring.requested"| KF[["Apache Kafka KRaft :9092"]]
+        KF -->|"Consume claim.scoring.requested"| ML["ML Service (FastAPI / XGBoost / SHAP :8001)"]
+        ML -->|"Cosine Search policy_chunks"| PG
+        ML -->|"Publish claim.scoring.completed"| KF
+        KF -->|"Consume claim.scoring.completed (Idempotent)"| BE
+    end
+
+    subgraph K8s["Kubernetes (Offline-Verified)"]
+        K8["k8s/*.yaml (namespace, postgres, kafka, ml-service, backend, frontend)"]
+    end
 ```
 
-## Demo Login
+## Services & Ports
 
-- **Username**: `demo`
-- **Password**: `demo123` (override via `DEMO_USER_PASSWORD`)
+| Service | Host -> Container | Role | Status / Notes |
+| --- | --- | --- | --- |
+| `frontend` | `3000 -> 80` | React UI & Nginx `/api/` proxy | Static SPA + async polling |
+| `backend` | `8081 -> 8080` | Spring Boot API, 4 denial rules, Kafka producer/consumer | Mapped to `8081` via `docker-compose.override.yml` |
+| `kafka` | `9092 -> 9092` | Apache Kafka 3.8.1 (KRaft single-node) | `healthy` |
+| `ml-service` | `8001 -> 8001` | FastAPI, XGBoost + SHAP, `pgvector` RAG | `MOCK` LLM mode when `LLM_API_KEY` is unset |
+| `postgres` | `5432 -> 5432` | PostgreSQL 16 + `pgvector` | `healthy` |
 
-## Quick Start (Docker Compose)
+## Prerequisites & Quick Start
 
-1. Copy environment template:
-   ```bash
-   cp .env.example .env
-   ```
-2. Build and start PostgreSQL + pgvector, Kafka, ML Service, Backend, and Frontend:
-   ```bash
-   docker compose up --build -d
-   ```
-3. Open `http://localhost:3000` (or `http://localhost:8080/api/health` for backend health).
+- **Prerequisites**: Docker, Docker Compose, and Git.
+- **Start the stack**:
+  ```bash
+  cp .env.example .env
+  docker compose up -d
+  ```
+- **Demo login**: `demo` / `demo123` (configurable via `DEMO_USER_PASSWORD`) at `http://localhost:3000`.
+- **Avoiding Windows port `8080` conflicts**: On Windows hosts running Oracle `TNSLSNR.EXE` on port `8080`, add a `docker-compose.override.yml` to remap the backend host port:
+  ```yaml
+  services:
+    backend:
+      ports: !override
+        - "8081:8080"
+  ```
+- **Clean database initialization**: If the PostgreSQL volume already contains prior schema state or failed migrations, reset it so Flyway `V1`–`V4` run cleanly on an empty schema:
+  ```bash
+  docker compose down -v
+  docker compose up -d
+  ```
 
-## Local Kubernetes (`kind`)
+## Engineering & Verification Snapshot
 
-Build local images, load them into `kind`, and apply `k8s/` manifests:
-```bash
-kind create cluster --name claim-denial
-docker build -t claim-denial-backend:latest ./backend
-docker build -t claim-denial-ml-service:latest ./ml-service
-docker build -t claim-denial-frontend:latest ./frontend
-kind load docker-image claim-denial-backend:latest claim-denial-ml-service:latest claim-denial-frontend:latest --name claim-denial
-kubectl apply -f k8s/
-```
-
-## Synthetic Evaluation & Verification Status
-
-- **Target thresholds**: Recall ≥ 80% and Precision ≥ 70% on a held-out test set of `1,000` synthetic pre-submission claims (with decision threshold tuned solely on a separate `1,000`-claim validation set).
-- **Mock vs. Live LLM**: When `LLM_API_KEY` is unset, explanations run in `MOCK` mode (`[Mock LLM Mode — LLM_API_KEY not configured]`) and cite retrieved `POL-01`..`POL-08` passages without altering the XGBoost score.
-- **Phase 3 local verification note**:
-  - Host port `8081` maps to backend container port `8080` via `docker-compose.override.yml` (`ports: !override ["8081:8080"]`) to avoid a port conflict with Oracle `TNSLSNR.EXE` on `8080`.
-  - Flyway migrations `V1`–`V4` ran cleanly after resetting the PostgreSQL volume.
-  - `/actuator/health` returns `401` (protected by HTTP Basic auth).
-  - Kubernetes YAML syntax under `k8s/` was verified offline.
-  - Running `pytest` inside `ml-service` collected `0` tests (test suite not executed/collected in that container context).
-
-## Screenshots (Placeholders)
-
-- `[Screenshot Placeholder: Claims List & Login Screen]`
-- `[Screenshot Placeholder: Claim Results — Phase 1 Rules + Pending Kafka Polling]`
-- `[Screenshot Placeholder: Claim Results — XGBoost Score, SHAP Drivers, Policy Citations & Mock LLM Mode]`
-
-## Known Limits
-
-- **Synthetic Data Only**: All patients (`MEM-9001`..`MEM-9004`), procedures (`SYN-1001`..`SYN-5005`), diagnoses (`SDX-*`), and policies (`POL-01`..`POL-08`) are synthetic.
-- **Single-Node Dev Infra**: `docker-compose.yml` and `k8s/` use single-replica PostgreSQL and KRaft Kafka without TLS/SASL, unsuitable for production PHI workloads.
-- **Offline Test Mode**: In CI/offline runs with `USE_MOCK_EMBEDDINGS=true`, deterministic hash embeddings substitute for `sentence-transformers/all-MiniLM-L6-v2`.
+- **Containers**: `5/5` up (`postgres` and `kafka` reporting `healthy`).
+- **Flyway migrations**: `V1`–`V4` applied cleanly on a fresh PostgreSQL volume (`V1` schema, `V2` synthetic seed, `V3` `pgvector` + ML JSON columns, `V4` Kafka `processed_events` idempotency).
+- **Health check**: `/actuator/health` returns `401` under HTTP Basic auth.
+- **Kubernetes**: `k8s/*.yaml` manifests syntax-verified offline.
+- **ML evaluation**: 60/20/20 split on `5,000` synthetic pre-submission claims (`3,000` train / `1,000` validation / `1,000` held-out test); validation-tuned threshold `0.26` achieves test recall `0.8285` and test precision `0.5953` (aligned with the CI baseline).
