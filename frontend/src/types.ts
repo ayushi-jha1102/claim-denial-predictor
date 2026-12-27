@@ -81,6 +81,7 @@ export interface CheckHistoryItem {
   riskLevel: string;
   passed: boolean;
   findings: RuleFinding[];
+  scoringStatus?: string;
   mlAnalysis?: MlAnalysis | null;
   checkedBy: string;
 }
@@ -102,6 +103,7 @@ export interface Claim {
   createdAt: string;
   updatedAt: string;
   latestFindings: RuleFinding[];
+  scoringStatus?: string;
   mlAnalysis?: MlAnalysis | null;
   checkHistory: CheckHistoryItem[];
 }

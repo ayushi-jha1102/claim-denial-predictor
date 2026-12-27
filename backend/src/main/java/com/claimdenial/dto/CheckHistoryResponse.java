@@ -12,6 +12,7 @@ public record CheckHistoryResponse(
         String riskLevel,
         boolean passed,
         List<RuleFinding> findings,
+        String scoringStatus,
         MlAnalysisResponse mlAnalysis,
         String checkedBy
 ) {}

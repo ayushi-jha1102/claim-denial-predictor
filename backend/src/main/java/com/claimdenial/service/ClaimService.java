@@ -5,6 +5,7 @@ import com.claimdenial.dto.ClaimRequest;
 import com.claimdenial.dto.ClaimResponse;
 import com.claimdenial.dto.MlAnalysisResponse;
 import com.claimdenial.dto.MlScoreRequest;
+import com.claimdenial.dto.ScoringRequestedEvent;
 import com.claimdenial.model.Authorization;
 import com.claimdenial.model.CheckHistory;
 import com.claimdenial.model.Claim;
@@ -46,7 +47,7 @@ public class ClaimService {
     private final AuthorizationRepository authorizationRepository;
     private final CheckHistoryRepository checkHistoryRepository;
     private final ClaimRuleEngine ruleEngine;
-    private final MlServiceClient mlServiceClient;
+    private final ScoringProducer scoringProducer;
     private final ObjectMapper objectMapper;
 
     public ClaimService(
@@ -56,7 +57,7 @@ public class ClaimService {
             AuthorizationRepository authorizationRepository,
             CheckHistoryRepository checkHistoryRepository,
             ClaimRuleEngine ruleEngine,
-            MlServiceClient mlServiceClient,
+            ScoringProducer scoringProducer,
             ObjectMapper objectMapper
     ) {
         this.claimRepository = claimRepository;
@@ -65,7 +66,7 @@ public class ClaimService {
         this.authorizationRepository = authorizationRepository;
         this.checkHistoryRepository = checkHistoryRepository;
         this.ruleEngine = ruleEngine;
-        this.mlServiceClient = mlServiceClient;
+        this.scoringProducer = scoringProducer;
         this.objectMapper = objectMapper;
     }
 
@@ -134,14 +135,13 @@ public class ClaimService {
         ClaimEvaluationContext context = new ClaimEvaluationContext(claim, coverages, authorizations, existingClaims);
         ClaimRuleEngine.EvaluationResult result = ruleEngine.evaluate(context);
 
-        MlScoreRequest mlRequest = buildMlScoreRequest(claim, patient, coverages, authorizations, existingClaims, !result.passed());
-        MlAnalysisResponse mlAnalysis = mlServiceClient.scoreClaim(mlRequest);
-        String mlAnalysisJson = serializeMlAnalysis(mlAnalysis);
-
+        String eventId = UUID.randomUUID().toString();
         claim.setLatestScore(result.riskScore());
         claim.setLatestRiskLevel(result.riskLevel());
         claim.setStatus(result.passed() ? "READY" : "NEEDS_REVIEW");
-        claim.setMlAnalysisJson(mlAnalysisJson);
+        claim.setScoringStatus("PENDING");
+        claim.setLatestScoringEventId(eventId);
+        claim.setMlAnalysisJson(null);
         claim.setUpdatedAt(OffsetDateTime.now());
         Claim updatedClaim = claimRepository.save(claim);
 
@@ -152,12 +152,32 @@ public class ClaimService {
         history.setRiskLevel(result.riskLevel());
         history.setPassed(result.passed());
         history.setFindingsJson(serializeFindings(result.findings()));
-        history.setMlAnalysisJson(mlAnalysisJson);
+        history.setScoringStatus("PENDING");
+        history.setScoringEventId(eventId);
+        history.setMlAnalysisJson(null);
         history.setCheckedBy(username);
-        checkHistoryRepository.save(history);
+        CheckHistory savedHistory = checkHistoryRepository.save(history);
+
+        MlScoreRequest mlRequest = buildMlScoreRequest(updatedClaim, patient, coverages, authorizations, existingClaims, !result.passed());
+        boolean published = scoringProducer.publishScoringRequested(
+                new ScoringRequestedEvent(eventId, updatedClaim.getId(), savedHistory.getId(), mlRequest)
+        );
+
+        MlAnalysisResponse initialMlAnalysis = null;
+        if (!published) {
+            initialMlAnalysis = MlAnalysisResponse.unavailable("Kafka scoring broker unavailable; showing Phase 1 rules only.");
+            String fallbackJson = serializeMlAnalysis(initialMlAnalysis);
+            updatedClaim.setScoringStatus("FAILED");
+            updatedClaim.setMlAnalysisJson(fallbackJson);
+            updatedClaim = claimRepository.save(updatedClaim);
+
+            savedHistory.setScoringStatus("FAILED");
+            savedHistory.setMlAnalysisJson(fallbackJson);
+            checkHistoryRepository.save(savedHistory);
+        }
 
         List<CheckHistoryResponse> fullHistory = loadHistory(updatedClaim.getId());
-        return toResponse(updatedClaim, patient, result.findings(), mlAnalysis, fullHistory);
+        return toResponse(updatedClaim, patient, result.findings(), initialMlAnalysis, fullHistory);
     }
 
     private MlScoreRequest buildMlScoreRequest(
@@ -238,6 +258,7 @@ public class ClaimService {
                         h.getRiskLevel(),
                         h.getPassed(),
                         deserializeFindings(h.getFindingsJson()),
+                        h.getScoringStatus(),
                         deserializeMlAnalysis(h.getMlAnalysisJson()),
                         h.getCheckedBy()
                 ))
@@ -268,6 +289,7 @@ public class ClaimService {
                 claim.getCreatedAt(),
                 claim.getUpdatedAt(),
                 latestFindings,
+                claim.getScoringStatus(),
                 mlAnalysis,
                 history
         );

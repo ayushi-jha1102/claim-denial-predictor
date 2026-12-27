@@ -23,6 +23,7 @@ public record ClaimResponse(
         OffsetDateTime createdAt,
         OffsetDateTime updatedAt,
         List<RuleFinding> latestFindings,
+        String scoringStatus,
         MlAnalysisResponse mlAnalysis,
         List<CheckHistoryResponse> checkHistory
 ) {}

@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { api } from '../api';
 import type { Claim, MlAnalysis } from '../types';
 
 interface Props {
   claim: Claim;
   onEdit: (claim: Claim) => void;
   onRecheck: (claimId: number) => void;
+  onClaimRefreshed?: (claim: Claim) => void;
   onBack: () => void;
 }
 
@@ -25,13 +27,46 @@ function explanationBadgeLabel(mode: string): string {
   }
 }
 
-const MlAnalysisCard: React.FC<{ ml?: MlAnalysis | null }> = ({ ml }) => {
+const MlAnalysisCard: React.FC<{
+  ml?: MlAnalysis | null;
+  scoringStatus?: string;
+  pollTimedOut?: boolean;
+  onRefresh?: () => void;
+}> = ({ ml, scoringStatus, pollTimedOut, onRefresh }) => {
+  if (scoringStatus === 'PENDING') {
+    return (
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h3>Phase 3 Async ML &amp; Policy RAG Analysis</h3>
+            <p className="muted">
+              Phase 1 rule results above are already available. Waiting for Kafka consumer to complete ML scoring...
+            </p>
+          </div>
+          <span className="badge status-needs_review">PENDING (Kafka)</span>
+        </div>
+        {pollTimedOut ? (
+          <div className="alert warning">
+            Scoring is still pending in the async queue.{' '}
+            {onRefresh && (
+              <button className="btn small" onClick={onRefresh}>
+                Refresh Status
+              </button>
+            )}
+          </div>
+        ) : (
+          <p className="muted">Polling for <code>claim.scoring.completed</code> result every 2s...</p>
+        )}
+      </div>
+    );
+  }
+
   if (!ml) {
     return (
       <div className="card">
-        <h3>Phase 2 ML &amp; Policy RAG Analysis</h3>
+        <h3>Phase 3 Async ML &amp; Policy RAG Analysis</h3>
         <p className="muted">
-          No ML analysis recorded yet for this claim. Click <strong>Recheck Claim</strong> to run XGBoost + SHAP scoring.
+          No ML analysis recorded yet for this claim. Click <strong>Recheck Claim</strong> to publish a scoring request to Kafka.
         </p>
       </div>
     );
@@ -164,8 +199,47 @@ const MlAnalysisCard: React.FC<{ ml?: MlAnalysis | null }> = ({ ml }) => {
   );
 };
 
-export const ClaimResults: React.FC<Props> = ({ claim, onEdit, onRecheck, onBack }) => {
+export const ClaimResults: React.FC<Props> = ({ claim, onEdit, onRecheck, onClaimRefreshed, onBack }) => {
   const passed = claim.latestFindings.length === 0;
+  const [pollTimedOut, setPollTimedOut] = useState(false);
+
+  const refreshClaim = async () => {
+    try {
+      const updated = await api.getClaim(claim.id);
+      onClaimRefreshed?.(updated);
+    } catch {
+      // ignore transient polling error
+    }
+  };
+
+  useEffect(() => {
+    setPollTimedOut(false);
+    if (claim.scoringStatus !== 'PENDING') {
+      return;
+    }
+
+    let attempts = 0;
+    const maxAttempts = 15;
+    const timer = window.setInterval(async () => {
+      attempts += 1;
+      try {
+        const updated = await api.getClaim(claim.id);
+        if (updated.scoringStatus !== 'PENDING') {
+          window.clearInterval(timer);
+          onClaimRefreshed?.(updated);
+          return;
+        }
+      } catch {
+        // continue polling until cap
+      }
+      if (attempts >= maxAttempts) {
+        window.clearInterval(timer);
+        setPollTimedOut(true);
+      }
+    }, 2000);
+
+    return () => window.clearInterval(timer);
+  }, [claim.id, claim.scoringStatus]);
 
   return (
     <div className="stack-lg">
@@ -218,7 +292,12 @@ export const ClaimResults: React.FC<Props> = ({ claim, onEdit, onRecheck, onBack
         )}
       </div>
 
-      <MlAnalysisCard ml={claim.mlAnalysis} />
+      <MlAnalysisCard
+        ml={claim.mlAnalysis}
+        scoringStatus={claim.scoringStatus}
+        pollTimedOut={pollTimedOut}
+        onRefresh={refreshClaim}
+      />
 
       <div className="card">
         <h3>Check History ({claim.checkHistory.length})</h3>

@@ -9,8 +9,10 @@ from fastapi.testclient import TestClient
 
 os.environ.setdefault("USE_MOCK_EMBEDDINGS", "true")
 os.environ.setdefault("DATABASE_URL", "")
+os.environ.setdefault("KAFKA_ENABLED", "false")
 os.environ.pop("LLM_API_KEY", None)
 
+from app.kafka_worker import IdempotencyCache, process_scoring_request_event  # noqa: E402
 from app.main import app, state  # noqa: E402
 from app.model import ClaimRiskModel  # noqa: E402
 from app.policy_rag import DeterministicHashEmbedder, PolicyVectorStore  # noqa: E402
@@ -109,3 +111,40 @@ def test_fastapi_endpoints_and_mock_rag_preserve_score(trained_model: ClaimRiskM
     assert "Mock LLM Mode" in body["explanation"]
     assert len(body["policyCitations"]) == 3
     assert any(c["policyId"].startswith("POL-") for c in body["policyCitations"])
+
+
+def test_kafka_event_processing_and_idempotency(trained_model: ClaimRiskModel) -> None:
+    store = PolicyVectorStore(embedder=DeterministicHashEmbedder(), database_url="")
+    cache = IdempotencyCache(max_size=100)
+    event = {
+        "eventId": "evt-kafka-001",
+        "claimId": 42,
+        "checkHistoryId": 99,
+        "payload": {
+            "procedureCode": "SYN-3003",
+            "diagnosisCode": "SDX-M54",
+            "amountCents": 140000,
+            "planCode": "AETH-BRONZE-03",
+            "patientAgeYears": 55,
+            "coverageActive": True,
+            "coverageTenureDays": 120,
+            "priorAuthValid": False,
+            "isDuplicateClaim": False,
+            "submissionLagDays": 110,
+            "serviceDayOfWeek": 1,
+            "providerHistoricalDenialRate": 0.25,
+            "patientRecentClaimCount30d": 4,
+            "ruleFlagged": True,
+        },
+    }
+
+    first = process_scoring_request_event(event, trained_model, store, cache)
+    assert first is not None
+    assert first["eventId"] == "evt-kafka-001"
+    assert first["claimId"] == 42
+    assert first["checkHistoryId"] == 99
+    assert first["mlAnalysis"]["available"] is True
+
+    # Duplicate delivery with same eventId must be ignored idempotently
+    duplicate = process_scoring_request_event(event, trained_model, store, cache)
+    assert duplicate is None

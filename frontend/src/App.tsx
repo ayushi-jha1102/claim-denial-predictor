@@ -111,7 +111,7 @@ export const App: React.FC = () => {
       <header className="topbar">
         <div className="topbar-left" onClick={() => setScreen({ name: 'list' })} role="button" tabIndex={0}>
           <strong>Claim Denial Predictor</strong>
-          <span className="pill">Phase 2 • Synthetic + ML</span>
+          <span className="pill">Phase 3 • Synthetic + Kafka ML</span>
         </div>
         <div className="topbar-right">
           <span className="muted">Signed in as {user.displayName}</span>
@@ -149,6 +149,7 @@ export const App: React.FC = () => {
             claim={screen.claim}
             onEdit={(claim) => setScreen({ name: 'form', claim })}
             onRecheck={handleRecheck}
+            onClaimRefreshed={(updated) => setScreen({ name: 'results', claim: updated })}
             onBack={() => setScreen({ name: 'list' })}
           />
         )}
