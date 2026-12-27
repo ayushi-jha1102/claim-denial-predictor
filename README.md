@@ -52,7 +52,12 @@ kubectl apply -f k8s/
 
 - **Target thresholds**: Recall ≥ 80% and Precision ≥ 70% on a held-out test set of `1,000` synthetic pre-submission claims (with decision threshold tuned solely on a separate `1,000`-claim validation set).
 - **Mock vs. Live LLM**: When `LLM_API_KEY` is unset, explanations run in `MOCK` mode (`[Mock LLM Mode — LLM_API_KEY not configured]`) and cite retrieved `POL-01`..`POL-08` passages without altering the XGBoost score.
-- **Unverified in this workspace**: Full end-to-end Docker Compose / `kind` runtime execution, live Kafka round-trip latency, and live `pytest` / `mvn test` / `npm run build` outputs were not executed in the assistant terminal; run the CI/local commands to verify in your environment.
+- **Phase 3 local verification note**:
+  - Host port `8081` maps to backend container port `8080` via `docker-compose.override.yml` (`ports: !override ["8081:8080"]`) to avoid a port conflict with Oracle `TNSLSNR.EXE` on `8080`.
+  - Flyway migrations `V1`–`V4` ran cleanly after resetting the PostgreSQL volume.
+  - `/actuator/health` returns `401` (protected by HTTP Basic auth).
+  - Kubernetes YAML syntax under `k8s/` was verified offline.
+  - Running `pytest` inside `ml-service` collected `0` tests (test suite not executed/collected in that container context).
 
 ## Screenshots (Placeholders)
 
