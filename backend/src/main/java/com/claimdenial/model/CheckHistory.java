@@ -28,6 +28,9 @@ public class CheckHistory {
     @Column(name = "findings_json", nullable = false, columnDefinition = "TEXT")
     private String findingsJson;
 
+    @Column(name = "ml_analysis_json", columnDefinition = "TEXT")
+    private String mlAnalysisJson;
+
     @Column(name = "checked_by", nullable = false, length = 64)
     private String checkedBy;
 
@@ -45,6 +48,8 @@ public class CheckHistory {
     public void setPassed(Boolean passed) { this.passed = passed; }
     public String getFindingsJson() { return findingsJson; }
     public void setFindingsJson(String findingsJson) { this.findingsJson = findingsJson; }
+    public String getMlAnalysisJson() { return mlAnalysisJson; }
+    public void setMlAnalysisJson(String mlAnalysisJson) { this.mlAnalysisJson = mlAnalysisJson; }
     public String getCheckedBy() { return checkedBy; }
     public void setCheckedBy(String checkedBy) { this.checkedBy = checkedBy; }
 }

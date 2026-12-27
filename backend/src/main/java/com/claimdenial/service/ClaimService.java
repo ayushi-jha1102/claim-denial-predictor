@@ -3,6 +3,8 @@ package com.claimdenial.service;
 import com.claimdenial.dto.CheckHistoryResponse;
 import com.claimdenial.dto.ClaimRequest;
 import com.claimdenial.dto.ClaimResponse;
+import com.claimdenial.dto.MlAnalysisResponse;
+import com.claimdenial.dto.MlScoreRequest;
 import com.claimdenial.model.Authorization;
 import com.claimdenial.model.CheckHistory;
 import com.claimdenial.model.Claim;
@@ -16,6 +18,7 @@ import com.claimdenial.repository.PatientRepository;
 import com.claimdenial.rules.ClaimEvaluationContext;
 import com.claimdenial.rules.ClaimRuleEngine;
 import com.claimdenial.rules.RuleFinding;
+import com.claimdenial.rules.SyntheticCodeCatalog;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,7 +27,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +46,7 @@ public class ClaimService {
     private final AuthorizationRepository authorizationRepository;
     private final CheckHistoryRepository checkHistoryRepository;
     private final ClaimRuleEngine ruleEngine;
+    private final MlServiceClient mlServiceClient;
     private final ObjectMapper objectMapper;
 
     public ClaimService(
@@ -50,6 +56,7 @@ public class ClaimService {
             AuthorizationRepository authorizationRepository,
             CheckHistoryRepository checkHistoryRepository,
             ClaimRuleEngine ruleEngine,
+            MlServiceClient mlServiceClient,
             ObjectMapper objectMapper
     ) {
         this.claimRepository = claimRepository;
@@ -58,6 +65,7 @@ public class ClaimService {
         this.authorizationRepository = authorizationRepository;
         this.checkHistoryRepository = checkHistoryRepository;
         this.ruleEngine = ruleEngine;
+        this.mlServiceClient = mlServiceClient;
         this.objectMapper = objectMapper;
     }
 
@@ -67,7 +75,7 @@ public class ClaimService {
         Map<Long, Patient> patientsById = patientRepository.findAll().stream()
                 .collect(Collectors.toMap(Patient::getId, Function.identity()));
         return claims.stream()
-                .map(c -> toResponse(c, patientsById.get(c.getPatientId()), List.of(), List.of()))
+                .map(c -> toResponse(c, patientsById.get(c.getPatientId()), List.of(), deserializeMlAnalysis(c.getMlAnalysisJson()), List.of()))
                 .toList();
     }
 
@@ -77,7 +85,11 @@ public class ClaimService {
         Patient patient = findPatientOrThrow(claim.getPatientId());
         List<CheckHistoryResponse> history = loadHistory(claim.getId());
         List<RuleFinding> latestFindings = history.isEmpty() ? List.of() : history.get(0).findings();
-        return toResponse(claim, patient, latestFindings, history);
+        MlAnalysisResponse mlAnalysis = deserializeMlAnalysis(claim.getMlAnalysisJson());
+        if (mlAnalysis == null && !history.isEmpty()) {
+            mlAnalysis = history.get(0).mlAnalysis();
+        }
+        return toResponse(claim, patient, latestFindings, mlAnalysis, history);
     }
 
     @Transactional
@@ -122,9 +134,14 @@ public class ClaimService {
         ClaimEvaluationContext context = new ClaimEvaluationContext(claim, coverages, authorizations, existingClaims);
         ClaimRuleEngine.EvaluationResult result = ruleEngine.evaluate(context);
 
+        MlScoreRequest mlRequest = buildMlScoreRequest(claim, patient, coverages, authorizations, existingClaims, !result.passed());
+        MlAnalysisResponse mlAnalysis = mlServiceClient.scoreClaim(mlRequest);
+        String mlAnalysisJson = serializeMlAnalysis(mlAnalysis);
+
         claim.setLatestScore(result.riskScore());
         claim.setLatestRiskLevel(result.riskLevel());
         claim.setStatus(result.passed() ? "READY" : "NEEDS_REVIEW");
+        claim.setMlAnalysisJson(mlAnalysisJson);
         claim.setUpdatedAt(OffsetDateTime.now());
         Claim updatedClaim = claimRepository.save(claim);
 
@@ -135,11 +152,72 @@ public class ClaimService {
         history.setRiskLevel(result.riskLevel());
         history.setPassed(result.passed());
         history.setFindingsJson(serializeFindings(result.findings()));
+        history.setMlAnalysisJson(mlAnalysisJson);
         history.setCheckedBy(username);
         checkHistoryRepository.save(history);
 
         List<CheckHistoryResponse> fullHistory = loadHistory(updatedClaim.getId());
-        return toResponse(updatedClaim, patient, result.findings(), fullHistory);
+        return toResponse(updatedClaim, patient, result.findings(), mlAnalysis, fullHistory);
+    }
+
+    private MlScoreRequest buildMlScoreRequest(
+            Claim claim,
+            Patient patient,
+            List<Coverage> coverages,
+            List<Authorization> authorizations,
+            List<Claim> existingClaims,
+            boolean ruleFlagged
+    ) {
+        LocalDate serviceDate = claim.getServiceDate();
+        int ageYears = (int) Math.max(0, ChronoUnit.YEARS.between(patient.getDob(), serviceDate));
+
+        Coverage activeCoverage = coverages.stream()
+                .filter(c -> SyntheticCodeCatalog.INSURER_NAME.equalsIgnoreCase(c.getInsurerName())
+                        && "ACTIVE".equalsIgnoreCase(c.getStatus())
+                        && !serviceDate.isBefore(c.getEffectiveFrom())
+                        && (c.getEffectiveTo() == null || !serviceDate.isAfter(c.getEffectiveTo())))
+                .findFirst()
+                .orElse(null);
+
+        boolean coverageActive = activeCoverage != null;
+        String planCode = activeCoverage != null
+                ? activeCoverage.getPlanCode()
+                : (coverages.isEmpty() ? "AETH-GOLD-01" : coverages.get(0).getPlanCode());
+        int tenureDays = activeCoverage != null
+                ? (int) Math.max(0, ChronoUnit.DAYS.between(activeCoverage.getEffectiveFrom(), serviceDate))
+                : 0;
+
+        boolean priorAuthValid = !SyntheticCodeCatalog.requiresPriorAuth(claim.getProcedureCode())
+                || authorizations.stream().anyMatch(a ->
+                "APPROVED".equalsIgnoreCase(a.getStatus())
+                        && !serviceDate.isBefore(a.getValidFrom())
+                        && !serviceDate.isAfter(a.getValidTo()));
+
+        boolean isDuplicate = existingClaims.stream()
+                .anyMatch(other -> !other.getId().equals(claim.getId())
+                        && claim.getProviderNpi().equalsIgnoreCase(other.getProviderNpi()));
+
+        int submissionLagDays = (int) Math.max(0, ChronoUnit.DAYS.between(serviceDate, LocalDate.now()));
+        int serviceDayOfWeek = serviceDate.getDayOfWeek().getValue() - 1;
+        double providerDenialRate = claim.getProviderNpi().endsWith("2222") ? 0.24 : 0.08;
+        int recentClaimCount = Math.max(1, existingClaims.size());
+
+        return new MlScoreRequest(
+                claim.getProcedureCode(),
+                claim.getDiagnosisCode(),
+                claim.getAmountCents(),
+                planCode,
+                ageYears,
+                coverageActive,
+                tenureDays,
+                priorAuthValid,
+                isDuplicate,
+                submissionLagDays,
+                serviceDayOfWeek,
+                providerDenialRate,
+                recentClaimCount,
+                ruleFlagged
+        );
     }
 
     private void applyRequest(Claim claim, ClaimRequest request) {
@@ -160,6 +238,7 @@ public class ClaimService {
                         h.getRiskLevel(),
                         h.getPassed(),
                         deserializeFindings(h.getFindingsJson()),
+                        deserializeMlAnalysis(h.getMlAnalysisJson()),
                         h.getCheckedBy()
                 ))
                 .toList();
@@ -169,6 +248,7 @@ public class ClaimService {
             Claim claim,
             Patient patient,
             List<RuleFinding> latestFindings,
+            MlAnalysisResponse mlAnalysis,
             List<CheckHistoryResponse> history
     ) {
         return new ClaimResponse(
@@ -188,8 +268,31 @@ public class ClaimService {
                 claim.getCreatedAt(),
                 claim.getUpdatedAt(),
                 latestFindings,
+                mlAnalysis,
                 history
         );
+    }
+
+    private String serializeMlAnalysis(MlAnalysisResponse mlAnalysis) {
+        if (mlAnalysis == null) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(mlAnalysis);
+        } catch (JsonProcessingException e) {
+            return null;
+        }
+    }
+
+    private MlAnalysisResponse deserializeMlAnalysis(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, MlAnalysisResponse.class);
+        } catch (JsonProcessingException e) {
+            return null;
+        }
     }
 
     private String serializeFindings(List<RuleFinding> findings) {

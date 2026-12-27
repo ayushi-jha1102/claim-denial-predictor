@@ -41,6 +41,9 @@ public class Claim {
     @Column(name = "latest_risk_level", nullable = false, length = 16)
     private String latestRiskLevel = "LOW";
 
+    @Column(name = "ml_analysis_json", columnDefinition = "TEXT")
+    private String mlAnalysisJson;
+
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
@@ -69,6 +72,8 @@ public class Claim {
     public void setLatestScore(Integer latestScore) { this.latestScore = latestScore; }
     public String getLatestRiskLevel() { return latestRiskLevel; }
     public void setLatestRiskLevel(String latestRiskLevel) { this.latestRiskLevel = latestRiskLevel; }
+    public String getMlAnalysisJson() { return mlAnalysisJson; }
+    public void setMlAnalysisJson(String mlAnalysisJson) { this.mlAnalysisJson = mlAnalysisJson; }
     public OffsetDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(OffsetDateTime createdAt) { this.createdAt = createdAt; }
     public OffsetDateTime getUpdatedAt() { return updatedAt; }

@@ -32,6 +32,48 @@ export interface RuleFinding {
   field: string;
 }
 
+export interface ShapFactor {
+  feature: string;
+  displayName: string;
+  featureValue: number;
+  shapValue: number;
+  direction: 'INCREASES_RISK' | 'DECREASES_RISK' | string;
+}
+
+export interface PolicyCitation {
+  policyId: string;
+  title: string;
+  category: string;
+  content: string;
+  similarity: number;
+}
+
+export interface ModelMetrics {
+  threshold: number;
+  val_recall: number;
+  val_precision: number;
+  test_recall: number;
+  test_precision: number;
+  test_size: number;
+  test_positive_rate: number;
+}
+
+export interface MlAnalysis {
+  available: boolean;
+  fallbackReason: string | null;
+  riskScore: number | null;
+  probability: number | null;
+  threshold: number | null;
+  flagged: boolean | null;
+  riskLevel: string | null;
+  topShapFactors: ShapFactor[];
+  policyCitations: PolicyCitation[];
+  explanation: string | null;
+  explanationMode: 'LIVE' | 'MOCK' | 'FALLBACK' | 'NOT_FLAGGED' | 'ML_UNAVAILABLE' | string;
+  vectorStoreBackend: string | null;
+  modelMetrics: ModelMetrics | null;
+}
+
 export interface CheckHistoryItem {
   id: number;
   checkedAt: string;
@@ -39,6 +81,7 @@ export interface CheckHistoryItem {
   riskLevel: string;
   passed: boolean;
   findings: RuleFinding[];
+  mlAnalysis?: MlAnalysis | null;
   checkedBy: string;
 }
 
@@ -59,6 +102,7 @@ export interface Claim {
   createdAt: string;
   updatedAt: string;
   latestFindings: RuleFinding[];
+  mlAnalysis?: MlAnalysis | null;
   checkHistory: CheckHistoryItem[];
 }
 

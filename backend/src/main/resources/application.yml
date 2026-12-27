@@ -25,3 +25,6 @@ app:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
   demo:
     password: ${DEMO_USER_PASSWORD:demo123}
+  ml-service:
+    url: ${ML_SERVICE_URL:http://localhost:8001}
+    enabled: ${ML_SERVICE_ENABLED:true}

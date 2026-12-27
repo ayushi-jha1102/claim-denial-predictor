@@ -16,5 +16,20 @@ services:
       timeout: 5s
       retries: 10
 
+  ml-service:
+    build:
+      context: ./ml-service
+    container_name: claim-denial-ml
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-claim_user}:${POSTGRES_PASSWORD:-claim_dev_pass}@postgres:5432/${POSTGRES_DB:-claim_denial}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_API_URL: ${LLM_API_URL:-https://api.openai.com/v1/chat/completions}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+    ports:
+      - "${ML_SERVICE_PORT:-8001}:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgres_data:
